@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Cube photo solver</title>
-<meta name="claude:search" content="A 3x3 puzzle cube (Rubik's style) solver. Add a photo of each of the six sides, correct any misread sticker colors, and get the list of turns that solves it.">
+<title>Cube video solver</title>
+<meta name="claude:search" content="A 3x3 puzzle cube (Rubik's style) solver. Upload one video showing all six sides, correct any misread sticker colors, and get the solving moves as a video.">
 <style>
 :root{box-sizing:border-box;--bg:#e9edf2;--card:#fff;--ink:#17202e;--mute:#566274;--act:#1f4fd1;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#141a24;--card:#1f2734;--ink:#eef2f8;--mute:#a7b2c4;--act:#3d6df0}}
@@ -33,22 +33,26 @@ input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;curs
 label:focus-within,button:focus-visible{outline:3px solid var(--act);outline-offset:2px}
 input[type=range]{width:100%}
 canvas{width:100%;border-radius:8px;display:none}
+video{width:100%;border-radius:8px}
 .go{width:100%;margin-top:16px}
 #out{margin-top:14px}
+#out a[download]{display:block;text-align:center;margin:10px}
 ol{padding-left:1.6em}li{margin:6px 0}
 </style>
 </head>
 <body>
 <main>
-<h1>Cube photo solver</h1>
-<p>Take 6 photos, one for each side. For each step:</p>
+<h1>Cube video solver</h1>
+<p>Start with green facing the camera, then show each side in this order: red, blue, orange, white, yellow. Hold each side steady for about the same amount of time; the app samples the middle of each sixth of the video.</p>
+<label class="pick">Record or choose one video<input id="videoFile" type="file" accept="video/*" capture="environment"></label>
+<p id="videoStatus" aria-live="polite">After uploading, check the sampled colors and correct any mistakes.</p>
+<video id="sourceVideo" controls playsinline hidden></video>
+<p>Use the cube guide while recording: keep each named center facing you and the guide’s “points up” color on top.</p>
 <ol>
 <li>Hold the cube like the small picture shows.</li>
-<li>Take a photo of the side facing you.</li>
-<li>Slide until the 9 dots sit on the 9 squares.</li>
-<li>Tap any wrong color to fix it.</li>
+<li>Keep each side steady and centered in the video.</li>
+<li>Check the sampled stickers below and tap any wrong color to fix it.</li>
 </ol>
-<p><b>Photo won’t upload?</b> Skip it. Tap each square until it matches your cube, on all 6 sides.</p>
 <div class="scene" aria-hidden="true"><div id="cube"></div></div>
 <div id="steps"></div>
 <button class="go" id="spin">Stop spinning</button>
@@ -65,30 +69,67 @@ const TOP=[5,0,0,2,0,0];
 const faces=[...F].map((_,i)=>({colors:Array(9).fill(i),rgb:null,img:null,done:false}));
 const $=s=>document.querySelector(s);
 let ready=false;
+let videoUrl=null,solutionUrl=null;
 
 [2,1,5,4,0,3].forEach((i,n)=>{
   const d=document.createElement('div');d.className='face';d.id='f'+i;
-  d.innerHTML=`<b>Step ${n+1} of 6: ${NAME[i]} side</b><div class="how">${NAME[i]} center faces you.<br>${NAME[TOP[i]]} center points up.</div><canvas width="300" height="300"></canvas><input type="range" min="40" max="100" value="80" aria-label="Fit dots to stickers" hidden><div class="grid"></div><label class="pick">Take or choose photo<input type="file" accept="image/*"></label>`;
+  d.innerHTML=`<b>Step ${n+1} of 6: ${NAME[i]} side</b><div class="how">${NAME[i]} center faces you.<br>${NAME[TOP[i]]} center points up.</div><canvas width="300" height="300"></canvas><input type="range" min="40" max="100" value="80" aria-label="Fit dots to stickers" hidden><div class="grid"></div>`;
   $('#faces').append(d);
-  const f=faces[i];
-  d.querySelector('[type=file]').onchange=e=>{
-    const file=e.target.files[0];if(!file)return;
-    const img=new Image();
-    img.onload=()=>{f.img=img;f.done=true;show(Math.min(ORDER.indexOf(i)+1,5));d.querySelector('[type=range]').hidden=false;d.querySelector('canvas').style.display='block';read(i)};
-    const fail=()=>{let m=d.querySelector('.err');if(!m){m=document.createElement('p');m.className='err';m.setAttribute('role','alert');d.append(m)}m.textContent='That photo could not be opened. Try a JPG or PNG, or a screenshot of the photo.'};
-    img.onerror=fail;
-    d.querySelector('.err')?.remove();
-    const reader=new FileReader();
-    reader.onload=()=>img.src=reader.result;
-    reader.onerror=fail;
-    reader.readAsDataURL(file);
-    e.target.value='';
-  };
   d.querySelector('[type=range]').oninput=()=>read(i);
   draw(i);
 });
 
 const ORDER=[2,1,5,4,0,3];
+$('#videoFile').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  e.target.disabled=true;
+  const status=$('#videoStatus'),video=$('#sourceVideo');
+  faces.forEach((f,i)=>{f.rgb=null;f.img=null;f.fixed=null;f.done=false;f.colors=Array(9).fill(i)});
+  $('#out').textContent='';
+  document.querySelectorAll('.face canvas').forEach(c=>c.style.display='none');
+  document.querySelectorAll('.face input[type=range]').forEach(r=>r.hidden=true);
+  if(videoUrl)URL.revokeObjectURL(videoUrl);
+  video.pause();video.hidden=false;video.src='';
+  videoUrl=URL.createObjectURL(file);
+  status.textContent='Loading video…';
+  try{
+    const metadata=new Promise((resolve,reject)=>{
+      video.addEventListener('loadedmetadata',resolve,{once:true});
+      video.addEventListener('error',()=>reject(new Error('The video could not be opened. Try another video format.')),{once:true});
+    });
+    video.src=videoUrl;video.load();
+    await metadata;
+    if(!Number.isFinite(video.duration)||video.duration<6||!video.videoWidth||!video.videoHeight)throw new Error('Choose a video at least 6 seconds long with all six sides shown.');
+    const samples=[];
+    for(let n=0;n<ORDER.length;n++){
+      const time=(n+.5)*video.duration/ORDER.length;
+      if(Math.abs(video.currentTime-time)>.01)await new Promise((resolve,reject)=>{
+        const done=()=>{video.removeEventListener('error',fail);resolve()};
+        const fail=()=>{video.removeEventListener('seeked',done);reject(new Error('A frame could not be read from the video.'))};
+        video.addEventListener('seeked',done,{once:true});
+        video.addEventListener('error',fail,{once:true});
+        try{video.currentTime=time}catch(error){video.removeEventListener('seeked',done);video.removeEventListener('error',fail);reject(error)}
+      });
+      const sample=document.createElement('canvas');sample.width=300;sample.height=300;
+      const ctx=sample.getContext('2d');
+      if(!ctx)throw new Error('The video frames could not be processed in this browser.');
+      const size=Math.min(video.videoWidth,video.videoHeight);
+      ctx.drawImage(video,(video.videoWidth-size)/2,(video.videoHeight-size)/2,size,size,0,0,300,300);
+      samples.push(sample);
+    }
+    samples.forEach((sample,n)=>{
+      const i=ORDER[n],d=$('#f'+i);
+      faces[i].img=sample;faces[i].done=true;
+      d.querySelector('[type=range]').hidden=false;
+      d.querySelector('canvas').style.display='block';
+      read(i);
+    });
+    status.textContent='Six frames sampled in order. Check each color grid and correct any mistakes before solving.';
+  }catch(error){
+    status.textContent=error.message||'The video could not be processed. Try another video.';
+  }
+  e.target.value='';e.target.disabled=false;
+};
 const PLACE=['rotateX(90deg)','rotateY(90deg)','','rotateX(-90deg)','rotateY(-90deg)','rotateY(180deg)'];
 const TURN=['rotateX(-90deg)','rotateY(-90deg)','','rotateX(90deg)','rotateY(90deg)','rotateY(180deg)'];
 PLACE.forEach((t,i)=>{const d=document.createElement('div');d.style.cssText=`background:${HEX[i]};transform:${t} translateZ(65px)`;d.textContent=ORDER.indexOf(i)+1;$('#cube').append(d)});
@@ -164,9 +205,73 @@ function problem(s){
   if(sum(j.co)%3||sum(j.eo)%2||parity(j.cp)!=parity(j.ep))return 'This arrangement cannot be reached by turning. Check the colors and photo directions, or look for a twisted corner or flipped edge.';
 }
 const SIDE={U:'top (white)',D:'bottom (yellow)',F:'front (green)',B:'back (blue)',R:'right (red)',L:'left (orange)'};
+function solutionText(move){
+  return `Turn the ${SIDE[move[0]]} ${move[1]=='2'?'twice':move[1]?"counterclockwise":"clockwise"}.`;
+}
+function solutionSlide(ctx,canvas,index,moves){
+  const intro=index===0,end=index===moves.length+1;
+  ctx.fillStyle='#111827';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle='#3d6df0';ctx.fillRect(0,0,16,canvas.height);
+  ctx.textAlign='center';ctx.fillStyle='#fff';
+  ctx.font='700 54px system-ui, sans-serif';
+  ctx.fillText(intro?'Cube solution':end?'You’re done':`Move ${index} of ${moves.length}`,canvas.width/2,150);
+  ctx.font='800 118px system-ui, sans-serif';
+  ctx.fillText(intro?'Ready?':end?'Solved':moves[index-1],canvas.width/2,350);
+  ctx.font='40px system-ui, sans-serif';
+  ctx.fillStyle='#d5ddeb';
+  const text=intro?'Hold white on top and green facing you for every move.':end?'Your cube should now be solved.':solutionText(moves[index-1]);
+  ctx.fillText(text,canvas.width/2,440);
+  ctx.font='28px system-ui, sans-serif';ctx.fillStyle='#a7b2c4';
+  ctx.fillText('Clockwise is as seen when looking straight at that side.',canvas.width/2,540);
+}
+async function createSolutionVideo(moves,button,area){
+  let stream=null,recorder=null;
+  try{
+    if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream)throw new Error('Video creation is not supported in this browser. Try a recent version of Chrome, Edge, or Firefox.');
+    const mimeType=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].find(type=>MediaRecorder.isTypeSupported(type));
+    if(!mimeType)throw new Error('This browser cannot create a WebM video.');
+    button.disabled=true;button.textContent='Creating video…';
+    const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;
+    const ctx=canvas.getContext('2d');
+    if(!ctx)throw new Error('A video canvas could not be created.');
+    stream=canvas.captureStream(30);recorder=new MediaRecorder(stream,{mimeType});
+    const chunks=[];
+    const slides=moves.length+2;
+    const recorded=new Promise((resolve,reject)=>{
+      recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+      recorder.onerror=()=>reject(new Error('The solution video could not be recorded.'));
+      recorder.onstop=resolve;
+    });
+    recorded.catch(()=>{});
+    recorder.start();
+    try{
+      for(let i=0;i<slides;i++){
+        solutionSlide(ctx,canvas,i,moves);
+        await new Promise(resolve=>setTimeout(resolve,i===0||i===slides-1?1800:2200));
+      }
+      recorder.stop();
+      await recorded;
+    }catch(error){
+      if(recorder.state!=='inactive')recorder.stop();
+      await recorded.catch(()=>{});
+      throw error;
+    }
+    if(solutionUrl)URL.revokeObjectURL(solutionUrl);
+    solutionUrl=URL.createObjectURL(new Blob(chunks,{type:mimeType}));
+    const video=document.createElement('video');video.controls=true;video.playsInline=true;video.src=solutionUrl;
+    video.setAttribute('aria-label','Video showing the cube-solving instructions');
+    const download=document.createElement('a');download.href=solutionUrl;download.download='cube-solution.webm';download.textContent='Download solution video';
+    area.replaceChildren(video,download);
+  }catch(error){
+    area.textContent=error.message||'The solution video could not be created.';
+  }finally{
+    stream?.getTracks().forEach(track=>track.stop());
+    button.disabled=false;button.textContent='Create solution video';
+  }
+}
 $('#go').onclick=()=>{
   const out=$('#out');
-  if(!faces.some(f=>f.done)){out.textContent='Add photos, or tap the squares to set your cube\u2019s colors.';return}
+  if(!faces.some(f=>f.done)){out.textContent='Upload a video, or tap the squares to set your cube\u2019s colors.';return}
   if(!window.Cube){out.textContent='The solver did not load. Check your connection and reload.';return}
   const s=faces.flatMap(f=>f.colors.map(c=>F[c])).join('');
   const err=problem(s);if(err){out.textContent=err;return}
@@ -175,7 +280,11 @@ $('#go').onclick=()=>{
   setTimeout(()=>{
     if(!ready){Cube.initSolver();ready=true}
     const m=Cube.fromString(s).solve().trim().split(/\s+/);
-    out.innerHTML=`<h2>${m.length} moves</h2><p>Hold white on top and green facing you the whole time. Clockwise means as seen when looking straight at that side.</p><ol>${m.map(v=>`<li><b>${v}</b>: turn the ${SIDE[v[0]]} ${v[1]=='2'?'twice':v[1]?'counterclockwise':'clockwise'}</li>`).join('')}</ol>`;
+    out.innerHTML=`<h2>${m.length} moves</h2><p>Hold white on top and green facing you the whole time. Clockwise means as seen when looking straight at that side.</p><ol>${m.map(v=>`<li><b>${v}</b>: ${solutionText(v)}</li>`).join('')}</ol>`;
+    const button=document.createElement('button');button.className='go';button.textContent='Create solution video';
+    const area=document.createElement('div');area.setAttribute('aria-live','polite');
+    button.onclick=()=>createSolutionVideo(m,button,area);
+    out.append(button,area);
   },50);
 };
 </script>
